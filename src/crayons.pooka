@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//// Crayons colours text for the terminal, and stays quiet when colour is
+//// not wanted.
+////
+//// A `Style` holds a foreground colour, a background colour and text
+//// attributes such as bold and underline. `paint` wraps text in the
+//// escape codes for a style, when the output should have colour:
+////
+//// ```pooka
+//// module main
+////
+//// import crayons
+//// import pooka/io
+////
+//// main() {
+////   let warning = crayons.style() |> crayons.bold |> crayons.foreground(crayons.yellow())
+////   io.println(crayons.paint("careful", warning))
+////   io.println(crayons.colour("done", crayons.rgb(46, 125, 79)))
+//// }
+//// ```
+////
+//// Colour is wanted when standard output is a terminal, unless the user
+//// says otherwise: `NO_COLOR` set to anything turns it off, as does
+//// `TERM=dumb`, and `FORCE_COLOR` set to anything but `0` turns it on
+//// even when output goes to a file or a pipe. `enabled` makes that
+//// decision; `paint_when` takes it from you instead, for output that goes
+//// somewhere else, such as standard error:
+////
+//// ```pooka
+//// module main
+////
+//// import crayons
+////
+//// main() {
+////   let red = crayons.style() |> crayons.foreground(crayons.red())
+////   assert crayons.paint_when(True, "no", red) == "\u{001b}[31mno\u{001b}[0m"
+////   assert crayons.paint_when(False, "no", red) == "no"
+////   assert crayons.strip("\u{001b}[31mno\u{001b}[0m") == "no"
+//// }
+//// ```
+
+module crayons
+
+import pooka/env
+import pooka/int
+import pooka/io
+import pooka/list
+import pooka/string
+
+/// A colour for text or its background.
+class Colour {}
+
+/// One of the sixteen colours every terminal has. Its look depends on the
+/// terminal's theme. `code` is the foreground SGR code, 30 to 37 or 90 to
+/// 97.
+class Basic(code: Int) is Colour
+
+/// One of the 256 indexed colours.
+class Indexed(index: Int) is Colour
+
+/// A 24-bit colour, for terminals with true colour.
+class Rgb(red: Int, green: Int, blue: Int) is Colour
+
+/// How text looks: its colours and attributes. Start with `style()`.
+class Style(
+  foreground: Option(Colour),
+  background: Option(Colour),
+  attributes: List(Int)
+)
+
+/// Black.
+black() -> Colour {
+  Basic(30)
+}
+
+/// Red.
+red() -> Colour {
+  Basic(31)
+}
+
+/// Green.
+green() -> Colour {
+  Basic(32)
+}
+
+/// Yellow.
+yellow() -> Colour {
+  Basic(33)
+}
+
+/// Blue.
+blue() -> Colour {
+  Basic(34)
+}
+
+/// Magenta.
+magenta() -> Colour {
+  Basic(35)
+}
+
+/// Cyan.
+cyan() -> Colour {
+  Basic(36)
+}
+
+/// White.
+white() -> Colour {
+  Basic(37)
+}
+
+/// The bright form of a basic colour: `bright(black())` is grey. Other
+/// colours are returned as they are.
+bright(colour: Colour) -> Colour {
+  match colour {
+    Basic(code) if code < 90 -> Basic(code + 60)
+    other -> other
+  }
+}
+
+/// One of the 256 indexed colours, clamped to 0 to 255.
+indexed(index: Int) -> Colour {
+  Indexed(int.clamp(index, 0, 255))
+}
+
+/// A 24-bit colour. Each channel is clamped to 0 to 255.
+rgb(red: Int, green: Int, blue: Int) -> Colour {
+  Rgb(int.clamp(red, 0, 255), int.clamp(green, 0, 255), int.clamp(blue, 0, 255))
+}
+
+/// A colour from a hex code, `#ff6a00` or `ff6a00`, or the short `#f60`.
+hex(code: String) -> Result(Colour, Nil) {
+  let digits = string.remove_prefix(code, "#")
+  let digits = match string.length(digits) {
+    3 -> string.join(list.map(string.graphemes(digits), fn(d) { d + d }), "")
+    _ -> digits
+  }
+  match string.length(digits) {
+    6 -> {
+      let red = _channel(string.slice(digits, 0, 2))?
+      let green = _channel(string.slice(digits, 2, 2))?
+      let blue = _channel(string.slice(digits, 4, 2))?
+      Ok(Rgb(red, green, blue))
+    }
+    _ -> Error(Nil)
+  }
+}
+
+/// A style with no colour and no attributes.
+style() -> Style {
+  Style(None, None, [])
+}
+
+/// Set the text colour.
+foreground(style: Style, colour: Colour) -> Style {
+  Style(Some(colour), style.background, style.attributes)
+}
+
+/// Set the colour behind the text.
+background(style: Style, colour: Colour) -> Style {
+  Style(style.foreground, Some(colour), style.attributes)
+}
+
+/// Bold, or bright, text.
+bold(style: Style) -> Style {
+  _attribute(style, 1)
+}
+
+/// Faint text.
+dim(style: Style) -> Style {
+  _attribute(style, 2)
+}
+
+/// Italic text, where the terminal has it.
+italic(style: Style) -> Style {
+  _attribute(style, 3)
+}
+
+/// Underlined text.
+underline(style: Style) -> Style {
+  _attribute(style, 4)
+}
+
+/// Swap the text and background colours.
+inverse(style: Style) -> Style {
+  _attribute(style, 7)
+}
+
+/// Text with a line through it.
+strikethrough(style: Style) -> Style {
+  _attribute(style, 9)
+}
+
+/// The escape sequence that turns a style on, or `""` for the plain style.
+codes(style: Style) -> String {
+  let parts = list.map(style.attributes, int.to_string)
+  let parts = match style.foreground {
+    Some(colour) -> list.append(parts, _colour(colour, False))
+    None -> parts
+  }
+  let parts = match style.background {
+    Some(colour) -> list.append(parts, _colour(colour, True))
+    None -> parts
+  }
+  match parts {
+    [] -> ""
+    _ -> "\u{001b}[" + string.join(parts, ";") + "m"
+  }
+}
+
+/// Should standard output have colour? See the module documentation for
+/// the rules.
+enabled() -> Bool {
+  _wanted(io.is_terminal())
+}
+
+/// Should standard error have colour? The same rules, for standard error.
+enabled_for_errors() -> Bool {
+  _wanted(io.is_error_terminal())
+}
+
+/// Text in a style, if standard output should have colour.
+paint(text: String, style: Style) -> String {
+  paint_when(enabled(), text, style)
+}
+
+/// Text in a style when `enabled` is true, and plain text otherwise.
+paint_when(enabled: Bool, text: String, style: Style) -> String {
+  let start = codes(style)
+  match enabled && start != "" && text != "" {
+    True -> start + text + "\u{001b}[0m"
+    False -> text
+  }
+}
+
+/// Text in a colour, if standard output should have colour.
+colour(text: String, colour: Colour) -> String {
+  paint(text, foreground(style(), colour))
+}
+
+/// Text with every escape sequence removed.
+strip(text: String) -> String {
+  _strip(string.graphemes(text), [])
+}
+
+/// How many characters wide text is on screen, not counting escape
+/// sequences.
+width(text: String) -> Int {
+  string.grapheme_length(strip(text))
+}
+
+_wanted(terminal: Bool) -> Bool {
+  let quiet = match env.get("NO_COLOR") {
+    Ok(Some(_)) -> True
+    _ -> False
+  }
+  let dumb = env.get("TERM") == Ok(Some("dumb"))
+  let forced = match env.get("FORCE_COLOR") {
+    Ok(Some(value)) -> value != "0"
+    _ -> False
+  }
+  !quiet && (forced || !dumb && terminal)
+}
+
+_attribute(style: Style, code: Int) -> Style {
+  match list.contains(style.attributes, code) {
+    True -> style
+    False -> Style(
+      style.foreground,
+      style.background,
+      list.append(style.attributes, code)
+    )
+  }
+}
+
+_colour(colour: Colour, behind: Bool) -> String {
+  let lead = match behind {
+    True -> "48"
+    False -> "38"
+  }
+  match colour {
+    Basic(code) -> match behind {
+      True -> int.to_string(code + 10)
+      False -> int.to_string(code)
+    }
+    Indexed(index) -> lead + ";5;" + int.to_string(index)
+    Rgb(red, green, blue) -> lead + ";2;" + int.to_string(red) + ";" + int.to_string(
+      green
+    ) + ";" + int.to_string(blue)
+  }
+}
+
+_channel(pair: String) -> Result(Int, Nil) {
+  match int.parse_base(pair, 16) {
+    Ok(value) -> Ok(value)
+    Error(_) -> Error(Nil)
+  }
+}
+
+// Escape sequences start with ESC [ and end with a letter.
+_strip(letters: List(String), kept: List(String)) -> String {
+  match letters {
+    [] -> string.join(list.reverse(kept), "")
+    ["\u{001b}", "[", ..rest] -> _strip(_after_sequence(rest), kept)
+    [letter, ..rest] -> _strip(rest, [letter, ..kept])
+  }
+}
+
+_after_sequence(letters: List(String)) -> List(String) {
+  match letters {
+    [] -> []
+    [letter, ..rest] -> match _final(letter) {
+      True -> rest
+      False -> _after_sequence(rest)
+    }
+  }
+}
+
+_final(letter: String) -> Bool {
+  string.lowercase(letter) != string.uppercase(letter)
+}

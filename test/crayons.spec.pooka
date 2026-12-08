@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+module crayons_test
+
+import crayons
+import pooka/env
+
+test "basic colours use the standard codes, in front and behind" {
+  let style =
+  crayons.style()
+  |> crayons.foreground(crayons.red())
+  |> crayons.background(crayons.blue())
+  assert crayons.codes(style) == "\u{001b}[31;44m"
+  let grey = crayons.style() |> crayons.foreground(
+    crayons.bright(crayons.black())
+  )
+  assert crayons.codes(grey) == "\u{001b}[90m"
+  assert crayons.bright(crayons.bright(crayons.black())) == crayons.bright(
+    crayons.black()
+  )
+}
+
+test "indexed and true colours are clamped to their range" {
+  let style =
+  crayons.style()
+  |> crayons.foreground(crayons.indexed(300))
+  |> crayons.background(crayons.rgb(-5, 106, 999))
+  assert crayons.codes(style) == "\u{001b}[38;5;255;48;2;0;106;255m"
+}
+
+test "attributes come first and appear once" {
+  let style =
+  crayons.style()
+  |> crayons.bold
+  |> crayons.underline
+  |> crayons.bold
+  |> crayons.foreground(crayons.green())
+  assert crayons.codes(style) == "\u{001b}[1;4;32m"
+  assert crayons.codes(
+    crayons.style()
+    |> crayons.dim
+    |> crayons.italic
+    |> crayons.inverse
+    |> crayons.strikethrough,
+  ) == "\u{001b}[2;3;7;9m"
+  assert crayons.codes(crayons.style()) == ""
+}
+
+test "hex codes read in long and short forms" {
+  assert crayons.hex("#ff6a00") == Ok(crayons.rgb(255, 106, 0))
+  assert crayons.hex("FF6A00") == Ok(crayons.rgb(255, 106, 0))
+  assert crayons.hex("#f60") == Ok(crayons.rgb(255, 102, 0))
+  assert crayons.hex("#ff6a0") == Error(Nil)
+  assert crayons.hex("#gg0000") == Error(Nil)
+}
+
+test "painting wraps text only when colour is on" {
+  let red = crayons.style() |> crayons.foreground(crayons.red())
+  assert crayons.paint_when(True, "stop", red) == "\u{001b}[31mstop\u{001b}[0m"
+  assert crayons.paint_when(False, "stop", red) == "stop"
+  assert crayons.paint_when(True, "stop", crayons.style()) == "stop"
+  assert crayons.paint_when(True, "", red) == ""
+}
+
+test "stripping removes escapes and width counts what shows" {
+  let painted = crayons.paint_when(
+    True,
+    "héllo",
+    crayons.style() |> crayons.bold |> crayons.foreground(crayons.rgb(1, 2, 3)),
+  )
+  assert crayons.strip(painted) == "héllo"
+  assert crayons.width(painted) == 5
+  assert crayons.strip("plain [text]") == "plain [text]"
+}
+
+test "the environment decides whether colour is wanted" {
+  let assert Ok(Nil) = env.unset("NO_COLOR")
+  let assert Ok(Nil) = env.set("FORCE_COLOR", "1")
+  assert crayons.enabled()
+  assert crayons.enabled_for_errors()
+  let assert Ok(Nil) = env.set("NO_COLOR", "")
+  assert !crayons.enabled()
+  let assert Ok(Nil) = env.unset("NO_COLOR")
+  let assert Ok(Nil) = env.set("FORCE_COLOR", "0")
+  let assert Ok(Nil) = env.set("TERM", "dumb")
+  assert !crayons.enabled()
+  assert crayons.colour("x", crayons.red()) == "x"
+  let assert Ok(Nil) = env.unset("FORCE_COLOR")
+  let assert Ok(Nil) = env.unset("TERM")
+}
